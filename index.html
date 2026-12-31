@@ -1,78 +1,155 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Digit recognition</title>
-</head>
-<body>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest"></script>
+  </head>
+  <body>
     <h3>Draw a digit</h3>
     <canvas id="board" width="280px" height="280"></canvas>
     <div class="controls">
-        <button id="guess">Guess this digit</button>
-        <button id="clear">Clear</button>
+      <button id="guess">Guess this digit</button>
+      <button id="clear">Clear</button>
     </div>
+    <p id="result">Loading model...</p>
 
     <script>
-        const canvas = document.getElementById('board');
-        const ctx = canvas.getContext('2d');
-        let isDrawing = false;
+      const canvas = document.getElementById("board");
+      const ctx = canvas.getContext("2d");
+      let isDrawing = false;
 
-        function fillBlackBackground() {
-            ctx.fillStyle = '#000000';
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-        }
+      function fillBlackBackground() {
+        ctx.fillStyle = "#000000";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
 
-        ctx.lineWidth = 10;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 22;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = "#ffffff";
 
+      fillBlackBackground();
+
+      function getPointerPos(e) {
+        const rect = canvas.getBoundingClientRect();
+        return {
+          x: e.clientX - rect.left,
+          y: e.clientY - rect.top,
+        };
+      }
+
+      canvas.addEventListener("pointerdown", (e) => {
+        isDrawing = true;
+        const { x, y } = getPointerPos(e);
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+
+        ctx.lineTo(x + 0.01, y);
+        ctx.stroke();
+      });
+
+      canvas.addEventListener("pointermove", (e) => {
+        if (!isDrawing) return;
+        const { x, y } = getPointerPos(e);
+        ctx.lineTo(x, y);
+        ctx.stroke();
+      });
+
+      canvas.addEventListener("pointerup", (e) => {
+        if (isDrawing) isDrawing = false;
+
+        ctx.closePath();
+      });
+
+      canvas.addEventListener("pointerleave", () => {
+        isDrawing = false;
+      });
+
+      const resultEl = document.getElementById("result");
+
+      document.getElementById("clear").addEventListener("click", () => {
         fillBlackBackground();
+        resultEl.textContent = "";
+      });
 
-        function getPointerPos(e) {
-            const rect = canvas.getBoundingClientRect();
-            return {
-                x: e.clientX - rect.left,
-                y: e.clientY - rect.top
+      let model;
+      async function loadModel() {
+        model = await tf.loadGraphModel("./tfjs_model/model.json");
+        resultEl.textContent = "Model ready. Draw a digit!";
+      }
+      loadModel();
+
+      // Crop, resize vào khung 20x20 và căn giữa trong 28x28 theo chuẩn MNIST
+      function getCentered28x28Canvas(sourceCanvas) {
+        const w = sourceCanvas.width;
+        const h = sourceCanvas.height;
+        const imgData = sourceCanvas.getContext("2d").getImageData(0, 0, w, h).data;
+
+        let minX = w, minY = h, maxX = -1, maxY = -1;
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const idx = (y * w + x) * 4;
+            if (imgData[idx] > 10) {
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
             }
+          }
         }
 
-        canvas.addEventListener('pointerdown', (e) => {
-            isDrawing = true;
-            const { x, y } = getPointerPos(e);
-            ctx.beginPath();
-            ctx.moveTo(x, y);
+        if (maxX === -1) return null; // Canvas trống
 
-            
-            ctx.lineTo(x + 0.01, y);
-            ctx.stroke();
+        const boxW = maxX - minX + 1;
+        const boxH = maxY - minY + 1;
+        const scale = 20 / Math.max(boxW, boxH);
+        const targetW = Math.max(1, Math.round(boxW * scale));
+        const targetH = Math.max(1, Math.round(boxH * scale));
+        const offsetX = Math.floor((28 - targetW) / 2);
+        const offsetY = Math.floor((28 - targetH) / 2);
+
+        const offscreen = document.createElement("canvas");
+        offscreen.width = 28;
+        offscreen.height = 28;
+        const octx = offscreen.getContext("2d");
+        octx.fillStyle = "#000000";
+        octx.fillRect(0, 0, 28, 28);
+        octx.imageSmoothingEnabled = true;
+        octx.drawImage(sourceCanvas, minX, minY, boxW, boxH, offsetX, offsetY, targetW, targetH);
+        return offscreen;
+      }
+
+      document.getElementById("guess").addEventListener("click", async () => {
+        if (!model) return;
+
+        const centeredCanvas = getCentered28x28Canvas(canvas);
+        if (!centeredCanvas) {
+          resultEl.textContent = "Please draw a digit first.";
+          return;
+        }
+
+        const probs = tf.tidy(() => {
+          const img = tf.browser
+            .fromPixels(centeredCanvas, 1)
+            .toFloat()
+            .squeeze([2]); // [28, 28]
+
+          // Chuẩn hóa L2 theo từng hàng (axis=1) giống tf.keras.utils.normalize
+          const norm = img.square().sum(1, true).sqrt();
+          const safeNorm = norm.where(norm.greater(0), tf.onesLike(norm));
+          const input = img.div(safeNorm).expandDims(0); // [1, 28, 28]
+
+          const output = model.predict(input);
+          return output.dataSync();
         });
 
-        canvas.addEventListener('pointermove', (e) => {
-            if(!isDrawing) return;
-            const {x, y} = getPointerPos(e);
-            ctx.lineTo(x, y);
-            ctx.stroke();
-        })
-
-        canvas.addEventListener('pointerup', (e) => {
-            if (isDrawing) isDrawing = false;
-
-            ctx.closePath();
-        })
-
-        canvas.addEventListener('pointerleave', () => {
-            isDrawing = false;
-        })
-
-        document.getElementById('clear').addEventListener('click', () => {
-            fillBlackBackground();
-        })
-
-        document.getElementById('guess').addEventListener('click', (e) => {
-            const dataURL = canvas.toDataURL('image/png');
-        })
+        const predictedDigit = probs.indexOf(Math.max(...probs));
+        const confidence = (probs[predictedDigit] * 100).toFixed(2);
+        resultEl.textContent = `Predicted: ${predictedDigit} (${confidence}%)`;
+        console.log("Predicted:", predictedDigit, "Confidence:", confidence + "%");
+      });
     </script>
-</body>
+  </body>
 </html>
